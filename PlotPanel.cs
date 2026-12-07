@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
@@ -16,6 +17,7 @@ namespace DefiniteIntegralCalculator
         private IntegrationHistoryEntry selectedEntry;
         private IntegrationMethod selectedMethod;
         private bool hasSelectedMethod;
+        private bool selectedEntryIsManual;
 
         private const int Samples = 1600;
         private const int MaximumVisualSegments = 240;
@@ -36,11 +38,12 @@ namespace DefiniteIntegralCalculator
             boundB = b;
             selectedEntry = null;
             hasSelectedMethod = false;
+            selectedEntryIsManual = false;
             Invalidate();
         }
 
         public void SetVisualization(CompiledFunction compiled, string formula, double a, double b,
-            IntegrationMethod method, IntegrationHistoryEntry entry)
+            IntegrationMethod method, IntegrationHistoryEntry entry, bool isManual)
         {
             function = compiled;
             formulaText = formula;
@@ -49,6 +52,7 @@ namespace DefiniteIntegralCalculator
             selectedMethod = method;
             selectedEntry = entry;
             hasSelectedMethod = entry != null;
+            selectedEntryIsManual = isManual;
             Invalidate();
         }
 
@@ -58,6 +62,7 @@ namespace DefiniteIntegralCalculator
             formulaText = null;
             selectedEntry = null;
             hasSelectedMethod = false;
+            selectedEntryIsManual = false;
             Invalidate();
         }
 
@@ -111,6 +116,7 @@ namespace DefiniteIntegralCalculator
 
             double yMin = Math.Min(0.0, graph.YMin);
             double yMax = Math.Max(0.0, graph.YMax);
+            IncludeApproximationRange(ref yMin, ref yMax);
             double range = yMax - yMin;
             if (!NumericValidation.IsFinite(range) || !(range > 0.0))
             {
@@ -132,11 +138,12 @@ namespace DefiniteIntegralCalculator
             using (Brush headerBrush = new SolidBrush(Color.FromArgb(42, 49, 57)))
             {
                 boundPen.DashStyle = DashStyle.Dash;
-                approximationPen.DashStyle = DashStyle.Solid;
+                approximationPen.DashStyle = DashStyle.Dash;
 
                 string header = "f(x) = " + (formulaText ?? String.Empty);
                 g.DrawString(header, Font, headerBrush, 76, 5);
                 string bounds = "Интервал интегрирования: [" + Format(boundA) + "; " + Format(boundB) + "]";
+                if (boundA > boundB) bounds += " (обратное направление)";
                 g.DrawString(bounds, Font, headerBrush, 76, 24);
                 DrawTicks(g, r, xMin, xMax, yMin, yMax, gridPen, labelBrush);
 
@@ -151,6 +158,19 @@ namespace DefiniteIntegralCalculator
                 GraphicsState state = g.Save();
                 g.SetClip(r);
 
+                // Сначала показываем исходную функцию, затем заливку и штриховую
+                // аппроксимацию. Так приближающая кривая остаётся различимой даже
+                // когда метод точно совпадает с исходной функцией.
+                for (int i = 1; i < graph.XValues.Length; i++)
+                {
+                    if (!graph.ConnectFromPrevious[i]) continue;
+                    float x1 = ToPixelX(graph.XValues[i - 1], xMin, xMax, r);
+                    float x2 = ToPixelX(graph.XValues[i], xMin, xMax, r);
+                    float y1 = ToPixelY(graph.YValues[i - 1], yMin, yMax, r);
+                    float y2 = ToPixelY(graph.YValues[i], yMin, yMax, r);
+                    g.DrawLine(curvePen, x1, y1, x2, y2);
+                }
+
                 if (hasSelectedMethod && selectedEntry != null)
                 {
                     DrawSubdivision(g, r, xMin, xMax, yMin, yMax, approximationPen);
@@ -163,17 +183,6 @@ namespace DefiniteIntegralCalculator
                     DrawVerticalBound(g, boundB, xMin, xMax, r, boundPen);
                 }
 
-                // Сам график рисуется поверх геометрии приближения.
-                for (int i = 1; i < graph.XValues.Length; i++)
-                {
-                    if (!graph.ConnectFromPrevious[i]) continue;
-                    float x1 = ToPixelX(graph.XValues[i - 1], xMin, xMax, r);
-                    float x2 = ToPixelX(graph.XValues[i], xMin, xMax, r);
-                    float y1 = ToPixelY(graph.YValues[i - 1], yMin, yMax, r);
-                    float y2 = ToPixelY(graph.YValues[i], yMin, yMax, r);
-                    g.DrawLine(curvePen, x1, y1, x2, y2);
-                }
-
                 g.Restore(state);
                 g.DrawRectangle(Pens.DarkGray, r);
                 g.DrawString("f(x)", Font, labelBrush, 12, r.Top - 5);
@@ -184,11 +193,20 @@ namespace DefiniteIntegralCalculator
                 {
                     string methodText = IntegralCalculator.GetMethodName(selectedMethod) +
                         ", N = " + selectedEntry.Subdivisions.ToString(CultureInfo.CurrentCulture);
-                    if (selectedEntry.IsOptimal) methodText += " (оптимальное разбиение)";
+                    if (boundA == boundB)
+                        methodText += " (нулевой интервал)";
+                    else if (selectedEntryIsManual)
+                        methodText += selectedEntry.IsFinal
+                            ? " (заданное разбиение)"
+                            : " (сравнительное разбиение)";
+                    else if (selectedEntry.MeetsTolerance)
+                        methodText += " (подобранное N)";
+                    else if (selectedEntry.Subdivisions == 0)
+                        methodText += " (нулевой интервал)";
                     g.DrawString(methodText, Font, headerBrush, r.Left + 8, r.Top + 7);
                     string resultText = "I ≈ " + Format(selectedEntry.Value);
                     if (selectedEntry.HasErrorEstimate)
-                        resultText += "; оценка ошибки ≈ " + Format(selectedEntry.EstimatedError);
+                        resultText += "; оценка Рунге ≈ " + Format(selectedEntry.EstimatedError);
                     g.DrawString(resultText, Font, headerBrush, r.Left + 8, r.Top + 25);
                     if (selectedEntry.Subdivisions > MaximumVisualSegments)
                     {
@@ -202,15 +220,74 @@ namespace DefiniteIntegralCalculator
             }
         }
 
+        // Include the visible approximation in the vertical scale. A coarse Simpson
+        // parabola may overshoot the sampled function between its three interpolation
+        // points; clipping that curve would make the displayed area geometrically false.
+        private void IncludeApproximationRange(ref double yMin, ref double yMax)
+        {
+            if (!hasSelectedMethod || selectedEntry == null || selectedEntry.Subdivisions <= 0 ||
+                boundA == boundB) return;
+
+            int n = selectedEntry.Subdivisions;
+            double h = (boundB - boundA) / n;
+            if (!NumericValidation.IsFinite(h) || h == 0.0) return;
+
+            if (selectedMethod == IntegrationMethod.Simpson)
+            {
+                int pairCount = n / 2;
+                int pairStride = Math.Max(1, (int)Math.Ceiling(pairCount / (double)(MaximumVisualSegments / 2)));
+                for (int pair = 0; pair < pairCount; pair += pairStride)
+                {
+                    double x0 = boundA + (pair * 2) * h;
+                    double y0 = EvaluateForDrawing(x0);
+                    double ym = EvaluateForDrawing(x0 + h);
+                    double y2 = EvaluateForDrawing(x0 + 2.0 * h);
+                    if (!NumericValidation.IsFinite(y0) || !NumericValidation.IsFinite(ym) ||
+                        !NumericValidation.IsFinite(y2)) continue;
+                    for (int sample = 0; sample <= 32; sample++)
+                    {
+                        double y = EvaluateParabola(2.0 * sample / 32.0, y0, ym, y2);
+                        IncludeFiniteY(y, ref yMin, ref yMax);
+                    }
+                }
+            }
+            else
+            {
+                int stride = Math.Max(1, (int)Math.Ceiling(n / (double)MaximumVisualSegments));
+                for (int i = 0; i < n; i += stride)
+                {
+                    double x0 = boundA + i * h;
+                    double x1 = boundA + (i + 1) * h;
+                    if (selectedMethod == IntegrationMethod.MidpointRectangles)
+                    {
+                        IncludeFiniteY(EvaluateForDrawing((x0 + x1) * 0.5), ref yMin, ref yMax);
+                    }
+                    else
+                    {
+                        IncludeFiniteY(EvaluateForDrawing(x0), ref yMin, ref yMax);
+                        IncludeFiniteY(EvaluateForDrawing(x1), ref yMin, ref yMax);
+                    }
+                }
+            }
+        }
+
+        private static void IncludeFiniteY(double value, ref double yMin, ref double yMax)
+        {
+            if (!NumericValidation.IsFinite(value)) return;
+            yMin = Math.Min(yMin, value);
+            yMax = Math.Max(yMax, value);
+        }
+
         private void DrawSubdivision(Graphics g, Rectangle r, double xMin, double xMax,
             double yMin, double yMax, Pen linePen)
         {
             int n = selectedEntry.Subdivisions;
-            if (n <= 0) return;
+            if (n <= 0 || boundA == boundB) return;
 
             double h = (boundB - boundA) / n;
             float yZero = ToPixelY(0.0, yMin, yMax, r);
-            using (Brush fill = new SolidBrush(Color.FromArgb(42, 222, 125, 72)))
+            using (Brush positiveFill = new SolidBrush(Color.FromArgb(48, 222, 125, 72)))
+            using (Brush negativeFill = new SolidBrush(Color.FromArgb(48, 65, 112, 190)))
             using (Pen partition = new Pen(Color.FromArgb(145, 130, 140, 150), 0.7f))
             {
                 partition.DashStyle = DashStyle.Dot;
@@ -234,24 +311,35 @@ namespace DefiniteIntegralCalculator
                         DrawPartitionLine(g, partition, xm, xMin, xMax, r);
                         DrawPartitionLine(g, partition, x2, xMin, xMax, r);
 
-                        PointF[] polygon = new PointF[18];
-                        polygon[0] = new PointF(ToPixelX(x0, xMin, xMax, r), yZero);
-                        for (int j = 0; j <= 15; j++)
+                        // Simpson's parabola is sampled for display only. Add its exact
+                        // real roots to the polyline so the shaded polygons do not
+                        // self-intersect when the parabola crosses the x-axis.
+                        List<double> parameters = new List<double>();
+                        const int curveSegments = 32;
+                        for (int j = 0; j <= curveSegments; j++)
+                            parameters.Add(2.0 * j / curveSegments);
+                        AddParabolaRoots(parameters, y0, ym, y2);
+                        parameters.Sort();
+
+                        for (int j = 0; j < parameters.Count - 1; j++)
                         {
-                            double t = 2.0 * j / 15.0;
-                            double py = y0 * ((t - 1.0) * (t - 2.0) / 2.0) -
-                                ym * (t * (t - 2.0)) + y2 * (t * (t - 1.0) / 2.0);
-                            double px = x0 + t * h;
-                            polygon[j + 1] = new PointF(ToPixelX(px, xMin, xMax, r),
-                                ToPixelY(py, yMin, yMax, r));
-                        }
-                        polygon[17] = new PointF(ToPixelX(x2, xMin, xMax, r), yZero);
-                        g.FillPolygon(fill, polygon);
-                        PointF previous = polygon[1];
-                        for (int j = 2; j <= 16; j++)
-                        {
-                            g.DrawLine(linePen, previous, polygon[j]);
-                            previous = polygon[j];
+                            double t0 = parameters[j];
+                            double t1 = parameters[j + 1];
+                            double py0 = EvaluateParabola(t0, y0, ym, y2);
+                            double py1 = EvaluateParabola(t1, y0, ym, y2);
+                            if (!NumericValidation.IsFinite(py0) || !NumericValidation.IsFinite(py1))
+                                continue;
+
+                            double px0 = x0 + t0 * h;
+                            double px1 = x0 + t1 * h;
+                            DrawAreaSegment(g, positiveFill, negativeFill, px0, py0, px1, py1,
+                                xMin, xMax, yMin, yMax, yZero, r);
+
+                            PointF p0 = new PointF(ToPixelX(px0, xMin, xMax, r),
+                                ToPixelY(py0, yMin, yMax, r));
+                            PointF p1 = new PointF(ToPixelX(px1, xMin, xMax, r),
+                                ToPixelY(py1, yMin, yMax, r));
+                            g.DrawLine(linePen, p0, p1);
                         }
                     }
                 }
@@ -272,34 +360,124 @@ namespace DefiniteIntegralCalculator
                         {
                             double y = EvaluateForDrawing((x0 + x1) * 0.5);
                             if (!NumericValidation.IsFinite(y)) continue;
-                            PointF[] polygon = new PointF[]
+                            DrawAreaSegment(g, positiveFill, negativeFill, x0, y, x1, y,
+                                xMin, xMax, yMin, yMax, yZero, r);
+
+                            PointF[] rectangle = new PointF[]
                             {
                                 new PointF(ToPixelX(x0, xMin, xMax, r), yZero),
                                 new PointF(ToPixelX(x0, xMin, xMax, r), ToPixelY(y, yMin, yMax, r)),
                                 new PointF(ToPixelX(x1, xMin, xMax, r), ToPixelY(y, yMin, yMax, r)),
                                 new PointF(ToPixelX(x1, xMin, xMax, r), yZero)
                             };
-                            g.FillPolygon(fill, polygon);
-                            g.DrawPolygon(linePen, polygon);
+                            g.DrawPolygon(linePen, rectangle);
                         }
                         else
                         {
                             double y0 = EvaluateForDrawing(x0);
                             double y1 = EvaluateForDrawing(x1);
                             if (!NumericValidation.IsFinite(y0) || !NumericValidation.IsFinite(y1)) continue;
-                            PointF[] polygon = new PointF[]
-                            {
-                                new PointF(ToPixelX(x0, xMin, xMax, r), yZero),
-                                new PointF(ToPixelX(x0, xMin, xMax, r), ToPixelY(y0, yMin, yMax, r)),
-                                new PointF(ToPixelX(x1, xMin, xMax, r), ToPixelY(y1, yMin, yMax, r)),
-                                new PointF(ToPixelX(x1, xMin, xMax, r), yZero)
-                            };
-                            g.FillPolygon(fill, polygon);
-                            g.DrawLine(linePen, polygon[1], polygon[2]);
+                            DrawAreaSegment(g, positiveFill, negativeFill, x0, y0, x1, y1,
+                                xMin, xMax, yMin, yMax, yZero, r);
+                            PointF p0 = new PointF(ToPixelX(x0, xMin, xMax, r),
+                                ToPixelY(y0, yMin, yMax, r));
+                            PointF p1 = new PointF(ToPixelX(x1, xMin, xMax, r),
+                                ToPixelY(y1, yMin, yMax, r));
+                            g.DrawLine(linePen, p0, p1);
                         }
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Fills the area between one straight approximation segment and the x-axis.
+        /// If the segment changes sign, it is split at its x-intercept instead of
+        /// filling a self-intersecting quadrilateral.
+        /// </summary>
+        private static void DrawAreaSegment(Graphics g, Brush positiveFill, Brush negativeFill,
+            double x0, double y0, double x1, double y1,
+            double xMin, double xMax, double yMin, double yMax,
+            float yZero, Rectangle r)
+        {
+            PointF base0 = new PointF(ToPixelX(x0, xMin, xMax, r), yZero);
+            PointF base1 = new PointF(ToPixelX(x1, xMin, xMax, r), yZero);
+            PointF curve0 = new PointF(ToPixelX(x0, xMin, xMax, r), ToPixelY(y0, yMin, yMax, r));
+            PointF curve1 = new PointF(ToPixelX(x1, xMin, xMax, r), ToPixelY(y1, yMin, yMax, r));
+
+            bool crossesAxis = (y0 < 0.0 && y1 > 0.0) || (y0 > 0.0 && y1 < 0.0);
+            if (crossesAxis)
+            {
+                double ratio = -y0 / (y1 - y0);
+                double rootX = x0 + (x1 - x0) * ratio;
+                PointF root = new PointF(ToPixelX(rootX, xMin, xMax, r), yZero);
+                if (y0 > 0.0)
+                {
+                    g.FillPolygon(positiveFill, new PointF[] { base0, curve0, root });
+                    g.FillPolygon(negativeFill, new PointF[] { root, curve1, base1 });
+                }
+                else
+                {
+                    g.FillPolygon(negativeFill, new PointF[] { base0, curve0, root });
+                    g.FillPolygon(positiveFill, new PointF[] { root, curve1, base1 });
+                }
+            }
+            else
+            {
+                Brush fill = (y0 < 0.0 || y1 < 0.0) ? negativeFill : positiveFill;
+                g.FillPolygon(fill, new PointF[] { base0, curve0, curve1, base1 });
+            }
+        }
+
+        private static double EvaluateParabola(double t, double y0, double ym, double y2)
+        {
+            return y0 * ((t - 1.0) * (t - 2.0) / 2.0) -
+                ym * (t * (t - 2.0)) + y2 * (t * (t - 1.0) / 2.0);
+        }
+
+        private static void AddParabolaRoots(List<double> parameters,
+            double y0, double ym, double y2)
+        {
+            double scale = Math.Max(Math.Abs(y0), Math.Max(Math.Abs(ym), Math.Abs(y2)));
+            if (scale == 0.0 || !NumericValidation.IsFinite(scale)) return;
+
+            // Normalize first to avoid overflow in the quadratic discriminant.
+            y0 /= scale;
+            ym /= scale;
+            y2 /= scale;
+            double a = 0.5 * y0 - ym + 0.5 * y2;
+            double b = -1.5 * y0 + 2.0 * ym - 0.5 * y2;
+            double c = y0;
+
+            if (Math.Abs(a) <= 1e-14)
+            {
+                if (Math.Abs(b) > 1e-14)
+                    AddRootIfInside(parameters, -c / b);
+                return;
+            }
+
+            double discriminant = b * b - 4.0 * a * c;
+            if (discriminant < -1e-14) return;
+            if (discriminant < 0.0) discriminant = 0.0;
+            double squareRoot = Math.Sqrt(discriminant);
+            double q = -0.5 * (b + (b >= 0.0 ? squareRoot : -squareRoot));
+            if (q == 0.0)
+            {
+                AddRootIfInside(parameters, -b / (2.0 * a));
+            }
+            else
+            {
+                AddRootIfInside(parameters, q / a);
+                AddRootIfInside(parameters, c / q);
+            }
+        }
+
+        private static void AddRootIfInside(List<double> parameters, double root)
+        {
+            if (!NumericValidation.IsFinite(root) || root <= 0.0 || root >= 2.0) return;
+            for (int i = 0; i < parameters.Count; i++)
+                if (Math.Abs(parameters[i] - root) <= 1e-10) return;
+            parameters.Add(root);
         }
 
         private static void DrawPartitionLine(Graphics g, Pen pen, double x,
@@ -356,12 +534,21 @@ namespace DefiniteIntegralCalculator
             using (Pen boundPen = new Pen(Color.FromArgb(195, 126, 35), 1.4f))
             {
                 boundPen.DashStyle = DashStyle.Dash;
+                methodPen.DashStyle = DashStyle.Dash;
                 g.DrawLine(functionPen, r.Left + 5, y + 5, r.Left + 27, y + 5);
                 g.DrawString("f(x)", SystemFonts.DefaultFont, textBrush, r.Left + 32, y - 2);
                 g.DrawLine(methodPen, r.Left + 85, y + 5, r.Left + 107, y + 5);
                 g.DrawString("приближение", SystemFonts.DefaultFont, textBrush, r.Left + 112, y - 2);
                 g.DrawLine(boundPen, r.Left + 235, y + 5, r.Left + 257, y + 5);
                 g.DrawString("границы", SystemFonts.DefaultFont, textBrush, r.Left + 262, y - 2);
+                using (Brush positiveFill = new SolidBrush(Color.FromArgb(150, 222, 125, 72)))
+                using (Brush negativeFill = new SolidBrush(Color.FromArgb(150, 65, 112, 190)))
+                {
+                    g.FillRectangle(positiveFill, r.Left + 342, y, 13, 10);
+                    g.DrawString("y > 0", SystemFonts.DefaultFont, textBrush, r.Left + 360, y - 2);
+                    g.FillRectangle(negativeFill, r.Left + 420, y, 13, 10);
+                    g.DrawString("y < 0", SystemFonts.DefaultFont, textBrush, r.Left + 438, y - 2);
+                }
             }
         }
 

@@ -13,6 +13,8 @@ namespace DefiniteIntegralCalculator
         private readonly TextBox aBox;
         private readonly TextBox bBox;
         private readonly TextBox epsilonBox;
+        private readonly TextBox subdivisionsBox;
+        private readonly CheckBox manualSubdivisionsCheckBox;
         private readonly CheckBox rectanglesCheckBox;
         private readonly CheckBox trapezoidsCheckBox;
         private readonly CheckBox simpsonCheckBox;
@@ -39,6 +41,7 @@ namespace DefiniteIntegralCalculator
         {
             public IntegrationMethod Method;
             public IntegrationHistoryEntry Entry;
+            public bool IsManual;
         }
 
         public MainForm()
@@ -52,6 +55,8 @@ namespace DefiniteIntegralCalculator
             aBox = new TextBox();
             bBox = new TextBox();
             epsilonBox = new TextBox();
+            subdivisionsBox = new TextBox();
+            manualSubdivisionsCheckBox = new CheckBox();
             rectanglesCheckBox = new CheckBox();
             trapezoidsCheckBox = new CheckBox();
             simpsonCheckBox = new CheckBox();
@@ -68,6 +73,11 @@ namespace DefiniteIntegralCalculator
             aBox.Text = "0";
             bBox.Text = "3";
             epsilonBox.Text = "0,0001";
+            epsilonBox.Enabled = true;
+            subdivisionsBox.Text = "100";
+            manualSubdivisionsCheckBox.Text = "Фиксированное число разбиений N";
+            manualSubdivisionsCheckBox.AutoSize = true;
+            subdivisionsBox.Enabled = false;
             rectanglesCheckBox.Text = "Метод средних прямоугольников";
             rectanglesCheckBox.Checked = true;
             trapezoidsCheckBox.Text = "Метод трапеций";
@@ -121,6 +131,8 @@ namespace DefiniteIntegralCalculator
             aBox.TextChanged += InputChanged;
             bBox.TextChanged += InputChanged;
             epsilonBox.TextChanged += InputChanged;
+            subdivisionsBox.TextChanged += InputChanged;
+            manualSubdivisionsCheckBox.CheckedChanged += ManualSubdivisionsModeChanged;
             rectanglesCheckBox.CheckedChanged += InputChanged;
             trapezoidsCheckBox.CheckedChanged += InputChanged;
             simpsonCheckBox.CheckedChanged += InputChanged;
@@ -202,18 +214,20 @@ namespace DefiniteIntegralCalculator
             fields.Dock = DockStyle.Fill;
             fields.Margin = Padding.Empty;
             fields.Padding = Padding.Empty;
-            fields.ColumnCount = 4;
+            fields.ColumnCount = 5;
             fields.RowCount = 1;
             fields.GrowStyle = TableLayoutPanelGrowStyle.FixedSize;
-            fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 46f));
-            fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 18f));
-            fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 18f));
-            fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 18f));
+            fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 40f));
+            fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 14f));
+            fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 14f));
+            fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 16f));
+            fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 16f));
             fields.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
             fields.Controls.Add(CreateInputField("Функция f(x)", formulaBox), 0, 0);
             fields.Controls.Add(CreateInputField("Левая граница a", aBox), 1, 0);
             fields.Controls.Add(CreateInputField("Правая граница b", bBox), 2, 0);
             fields.Controls.Add(CreateInputField("Точность ε", epsilonBox), 3, 0);
+            fields.Controls.Add(CreateInputField("Число разбиений N", subdivisionsBox), 4, 0);
 
             FlowLayoutPanel methods = new FlowLayoutPanel();
             methods.Dock = DockStyle.Fill;
@@ -224,13 +238,14 @@ namespace DefiniteIntegralCalculator
             methods.Controls.Add(rectanglesCheckBox);
             methods.Controls.Add(trapezoidsCheckBox);
             methods.Controls.Add(simpsonCheckBox);
+            methods.Controls.Add(manualSubdivisionsCheckBox);
 
             Label hint = new Label();
             hint.Dock = DockStyle.Fill;
             hint.Margin = new Padding(3, 0, 3, 0);
             hint.TextAlign = ContentAlignment.MiddleLeft;
             hint.ForeColor = Color.FromArgb(95, 101, 108);
-            hint.Text = "Можно отметить несколько методов. Для визуализации истории выберите строку в таблице; числа вводятся с точкой или запятой.";
+            hint.Text = "Авто: N удваивается до оценки Рунге ≤ ε. Ручной режим: N фиксировано, ε сравнивается с оценкой (это не строгая гарантия); для прямоугольников и трапеций N ≥ 2, для Симпсона — чётное N ≥ 4.";
 
             layout.Controls.Add(fields, 0, 0);
             layout.Controls.Add(methods, 0, 1);
@@ -292,7 +307,7 @@ namespace DefiniteIntegralCalculator
             resultLabel.TextAlign = ContentAlignment.MiddleLeft;
             resultLabel.BackColor = Color.FromArgb(246, 248, 250);
             resultLabel.ForeColor = Color.FromArgb(50, 58, 65);
-            resultLabel.Text = "После расчёта здесь появятся значения интеграла и найденное число разбиений.";
+            resultLabel.Text = "После расчёта здесь появятся значения интеграла и использованное число разбиений.";
 
             historyGrid.Dock = DockStyle.Fill;
             lower.Controls.Add(resultLabel, 0, 0);
@@ -316,17 +331,19 @@ namespace DefiniteIntegralCalculator
             grid.BorderStyle = BorderStyle.None;
             grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
             grid.Columns.Add("method", "Метод");
-            grid.Columns.Add("iteration", "Шаг");
+            grid.Columns.Add("iteration", "Итерация");
             grid.Columns.Add("n", "Число разбиений N");
+            grid.Columns.Add("h", "Шаг h");
             grid.Columns.Add("value", "Приближение Iₙ");
             grid.Columns.Add("error", "Оценка погрешности");
             grid.Columns.Add("state", "Статус");
-            grid.Columns[0].FillWeight = 145;
-            grid.Columns[1].FillWeight = 45;
-            grid.Columns[2].FillWeight = 85;
-            grid.Columns[3].FillWeight = 105;
-            grid.Columns[4].FillWeight = 115;
-            grid.Columns[5].FillWeight = 70;
+            grid.Columns[0].FillWeight = 135;
+            grid.Columns[1].FillWeight = 55;
+            grid.Columns[2].FillWeight = 80;
+            grid.Columns[3].FillWeight = 60;
+            grid.Columns[4].FillWeight = 100;
+            grid.Columns[5].FillWeight = 110;
+            grid.Columns[6].FillWeight = 75;
             return grid;
         }
 
@@ -338,9 +355,23 @@ namespace DefiniteIntegralCalculator
             {
                 double a = ParseDouble(aBox.Text, "a");
                 double b = ParseDouble(bBox.Text, "b");
+                bool useManualSubdivisions = manualSubdivisionsCheckBox.Checked;
+                // Точность ε доступна и в ручном режиме: там она используется
+                // для проверки, удовлетворяет ли оценка погрешности выбранному N.
                 double tolerance = ParseDouble(epsilonBox.Text, "ε");
                 if (tolerance <= 0.0)
                     throw new ArgumentException("Точность ε должна быть больше нуля.");
+
+                int manualSubdivisions = 0;
+                if (useManualSubdivisions)
+                {
+                    if (!Int32.TryParse(subdivisionsBox.Text.Trim(), NumberStyles.Integer,
+                        CultureInfo.CurrentCulture, out manualSubdivisions))
+                        throw new ArgumentException("Поле «N» должно содержать целое число разбиений.");
+                    if (manualSubdivisions < 1 || manualSubdivisions > IntegralCalculator.MaximumSubdivisions)
+                        throw new ArgumentException("Количество разбиений N должно быть от 1 до " +
+                            IntegralCalculator.MaximumSubdivisions.ToString(CultureInfo.CurrentCulture) + ".");
+                }
                 if (!NumericValidation.IsFinite(b - a))
                     throw new ArgumentException("Разность границ слишком велика для вычислений double.");
 
@@ -361,10 +392,11 @@ namespace DefiniteIntegralCalculator
                     IntegrationMethod method = selectedMethods[i];
                     try
                     {
-                        IntegrationResult result = IntegralCalculator.Calculate(
-                            compiledFunction, a, b, tolerance, method);
+                        IntegrationResult result = useManualSubdivisions
+                            ? IntegralCalculator.CalculateFixed(compiledFunction, a, b, manualSubdivisions, method)
+                            : IntegralCalculator.Calculate(compiledFunction, a, b, tolerance, method);
                         successfulResults.Add(result);
-                        AppendHistory(result);
+                        AppendHistory(result, a, b);
                     }
                     catch (IntegrationException ex)
                     {
@@ -388,7 +420,7 @@ namespace DefiniteIntegralCalculator
                     return;
                 }
 
-                ShowResults(successfulResults, errors);
+                ShowResults(successfulResults, errors, useManualSubdivisions, tolerance, a, b);
                 calculationReady = historyRows.Count > 0;
                 if (calculationReady)
                 {
@@ -414,7 +446,7 @@ namespace DefiniteIntegralCalculator
             }
         }
 
-        private void AppendHistory(IntegrationResult result)
+        private void AppendHistory(IntegrationResult result, double a, double b)
         {
             IList<IntegrationHistoryEntry> history = result.History;
             for (int i = 0; i < history.Count; i++)
@@ -423,24 +455,36 @@ namespace DefiniteIntegralCalculator
                 HistoryRow row = new HistoryRow();
                 row.Method = result.Method;
                 row.Entry = entry;
+                row.IsManual = result.IsManual;
                 historyRows.Add(row);
 
                 string error = entry.HasErrorEstimate ? Format(entry.EstimatedError) : "—";
-                string state = entry.IsOptimal ? "Оптимум" : (entry.HasErrorEstimate ? "Проверка" : "Старт");
+                string state;
+                if (a == b)
+                    state = "Нулевой интервал";
+                else if (result.IsManual)
+                    state = entry.IsFinal ? "Задано" : "Сравнение";
+                else
+                    state = entry.MeetsTolerance ? "Подобрано" : (entry.HasErrorEstimate ? "Проверка" : "Старт");
+                double step = entry.Subdivisions > 0
+                    ? (b - a) / entry.Subdivisions
+                    : 0.0;
                 int gridIndex = historyGrid.Rows.Add(
                     IntegralCalculator.GetMethodName(result.Method),
                     (i + 1).ToString(CultureInfo.CurrentCulture),
                     entry.Subdivisions.ToString(CultureInfo.CurrentCulture),
-                    Format(entry.Value), error, state);
-                if (entry.IsOptimal)
+                    Format(step), Format(entry.Value), error, state);
+                if (entry.IsFinal)
                     historyGrid.Rows[gridIndex].DefaultCellStyle.Font = new Font(historyGrid.Font, FontStyle.Bold);
             }
         }
 
-        private void ShowResults(IList<IntegrationResult> results, IList<string> errors)
+        private void ShowResults(IList<IntegrationResult> results, IList<string> errors,
+            bool useManualSubdivisions, double tolerance, double a, double b)
         {
             StringBuilder builder = new StringBuilder();
             builder.Append("Результаты: ");
+            bool accuracyNotReached = false;
             for (int i = 0; i < results.Count; i++)
             {
                 IntegrationResult result = results[i];
@@ -450,15 +494,33 @@ namespace DefiniteIntegralCalculator
                 builder.Append(Format(result.Value));
                 builder.Append("; N = ");
                 builder.Append(result.Subdivisions.ToString(CultureInfo.CurrentCulture));
-                builder.Append("; ошибка ≈ ");
+                builder.Append("; оценка Рунге ≈ ");
                 builder.Append(Format(result.EstimatedError));
+
+                if (useManualSubdivisions)
+                {
+                    bool belowRoundoffLimit = a != b &&
+                        tolerance < IntegralCalculator.GetRoundoffLimit(result.Value);
+                    bool accuracyReached = !belowRoundoffLimit && result.EstimatedError <= tolerance;
+                    if (a == b)
+                        builder.Append("; нулевой интервал");
+                    else if (belowRoundoffLimit)
+                        builder.Append("; ε ниже предела double");
+                    else
+                        builder.Append(accuracyReached
+                            ? "; оценка Рунге ≤ ε"
+                            : "; оценка Рунге > ε");
+                    accuracyNotReached |= !accuracyReached;
+                }
             }
             if (errors.Count > 0)
             {
                 builder.Append("   |   Ошибок: ");
                 builder.Append(errors.Count.ToString(CultureInfo.CurrentCulture));
             }
-            resultLabel.ForeColor = errors.Count == 0 ? Color.FromArgb(35, 91, 62) : Color.DarkRed;
+            resultLabel.ForeColor = errors.Count > 0
+                ? Color.DarkRed
+                : (accuracyNotReached ? Color.DarkOrange : Color.FromArgb(35, 91, 62));
             resultLabel.Text = builder.ToString();
         }
 
@@ -503,7 +565,7 @@ namespace DefiniteIntegralCalculator
             double a = ParseDouble(aBox.Text, "a");
             double b = ParseDouble(bBox.Text, "b");
             plotPanel.SetVisualization(compiledFunction, formulaBox.Text, a, b,
-                row.Method, row.Entry);
+                row.Method, row.Entry, row.IsManual);
 
             updatingGrid = true;
             if (currentHistoryIndex < historyGrid.Rows.Count)
@@ -520,9 +582,22 @@ namespace DefiniteIntegralCalculator
             }
             updatingGrid = false;
 
+            string historyDescription;
+            if (a == b)
+                historyDescription = " — нулевой интервал, интеграл равен нулю.";
+            else if (row.IsManual)
+                historyDescription = row.Entry.IsFinal
+                    ? " — заданное число разбиений."
+                    : " — более грубая сетка для сравнения.";
+            else if (row.Entry.Subdivisions == 0)
+                historyDescription = " — нулевой интервал.";
+            else
+                historyDescription = row.Entry.MeetsTolerance
+                    ? " — подобранное N: оценка Рунге укладывается в ε."
+                    : " — промежуточное разбиение.";
             statusLabel.Text = "История: " + IntegralCalculator.GetMethodName(row.Method) +
                 ", N = " + row.Entry.Subdivisions.ToString(CultureInfo.CurrentCulture) +
-                (row.Entry.IsOptimal ? " — оптимальное разбиение." : " — промежуточное разбиение.");
+                historyDescription;
             UpdateMenuState();
         }
 
@@ -585,6 +660,14 @@ namespace DefiniteIntegralCalculator
             NextStep();
             if (currentHistoryIndex >= historyRows.Count - 1)
                 StopPlayback();
+        }
+
+        private void ManualSubdivisionsModeChanged(object sender, EventArgs e)
+        {
+            subdivisionsBox.Enabled = manualSubdivisionsCheckBox.Checked;
+            // Поле точности остаётся доступным в обоих режимах.
+            epsilonBox.Enabled = true;
+            InputChanged(sender, e);
         }
 
         private void InputChanged(object sender, EventArgs e)
@@ -652,6 +735,7 @@ namespace DefiniteIntegralCalculator
             }
 
             epsilonBox.Text = random.Next(2) == 0 ? "0,0001" : "0,00001";
+            subdivisionsBox.Text = "100";
             statusLabel.Text = "Сгенерирован пример. При необходимости измените параметры и нажмите F5.";
         }
 

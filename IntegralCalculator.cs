@@ -18,7 +18,10 @@ namespace DefiniteIntegralCalculator
         public double Value { get; internal set; }
         public double EstimatedError { get; internal set; }
         public bool HasErrorEstimate { get; internal set; }
-        public bool IsOptimal { get; internal set; }
+        // IsFinal marks the result row for this run. MeetsTolerance is reserved for
+        // the automatically selected N that satisfies the Runge criterion.
+        public bool IsFinal { get; internal set; }
+        public bool MeetsTolerance { get; internal set; }
     }
 
     public sealed class IntegrationResult
@@ -29,15 +32,18 @@ namespace DefiniteIntegralCalculator
         public double Value { get; private set; }
         public double EstimatedError { get; private set; }
         public int Subdivisions { get; private set; }
+        public bool IsManual { get; private set; }
         public IList<IntegrationHistoryEntry> History { get { return history.AsReadOnly(); } }
 
         internal IntegrationResult(IntegrationMethod method, double value,
-            double estimatedError, int subdivisions, List<IntegrationHistoryEntry> entries)
+            double estimatedError, int subdivisions, List<IntegrationHistoryEntry> entries,
+            bool isManual)
         {
             Method = method;
             Value = value;
             EstimatedError = estimatedError;
             Subdivisions = subdivisions;
+            IsManual = isManual;
             history = entries;
         }
     }
@@ -63,6 +69,7 @@ namespace DefiniteIntegralCalculator
             double b, double tolerance, IntegrationMethod method)
         {
             if (function == null) throw new ArgumentNullException("function");
+            ValidateMethod(method);
             if (!NumericValidation.IsFinite(a) || !NumericValidation.IsFinite(b))
                 throw new IntegrationException("Границы интегрирования должны быть конечными числами.");
             if (!NumericValidation.IsFinite(tolerance) || tolerance <= 0.0)
@@ -80,13 +87,13 @@ namespace DefiniteIntegralCalculator
                     Value = 0.0,
                     EstimatedError = 0.0,
                     HasErrorEstimate = true,
-                    IsOptimal = true
+                    IsFinal = true,
+                    MeetsTolerance = false
                 });
-                return new IntegrationResult(method, 0.0, 0.0, 0, history);
+                return new IntegrationResult(method, 0.0, 0.0, 0, history, false);
             }
 
 
-            double divisor = method == IntegrationMethod.Simpson ? 15.0 : 3.0;
             int subdivisions = method == IntegrationMethod.Simpson ? 2 : 1;
             double previous = EvaluateComposite(function, a, b, subdivisions, method);
             history.Add(new IntegrationHistoryEntry
@@ -95,14 +102,15 @@ namespace DefiniteIntegralCalculator
                 Subdivisions = subdivisions,
                 Value = previous,
                 HasErrorEstimate = false,
-                IsOptimal = false
+                MeetsTolerance = false
             });
 
             while (subdivisions <= MaximumSubdivisions / 2)
             {
                 int nextSubdivisions = subdivisions * 2;
                 double current = EvaluateComposite(function, a, b, nextSubdivisions, method);
-                double estimatedError = Math.Abs(current - previous) / divisor;
+                double estimatedError = EstimateError(previous, current,
+                    subdivisions, nextSubdivisions, method);
                 if (!NumericValidation.IsFinite(estimatedError))
                     throw new IntegrationException("Не удалось оценить погрешность: переполнение чисел.");
 
@@ -114,16 +122,17 @@ namespace DefiniteIntegralCalculator
                 entry.HasErrorEstimate = true;
                 history.Add(entry);
 
-                double roundoffLimit = 64.0 * MachineEpsilon * Math.Max(1.0, Math.Abs(current));
+                double roundoffLimit = GetRoundoffLimit(current);
                 if (tolerance < roundoffLimit)
                     throw new IntegrationException("Заданная точность меньше предела надёжной точности double (примерно " +
                         roundoffLimit.ToString("G6", CultureInfo.CurrentCulture) + "). Увеличьте ε.");
 
                 if (estimatedError <= tolerance)
                 {
-                    entry.IsOptimal = true;
+                    entry.IsFinal = true;
+                    entry.MeetsTolerance = true;
                     return new IntegrationResult(method, current, estimatedError,
-                        nextSubdivisions, history);
+                        nextSubdivisions, history, false);
                 }
 
                 if (nextSubdivisions >= MaximumSubdivisions)
@@ -138,6 +147,109 @@ namespace DefiniteIntegralCalculator
                 " до предельного числа разбиений " + MaximumSubdivisions.ToString(CultureInfo.CurrentCulture) +
                 ". Последняя оценка погрешности: " +
                 history[history.Count - 1].EstimatedError.ToString("G6", CultureInfo.CurrentCulture) + ".");
+        }
+
+        /// <summary>
+        /// Calculates the integral using exactly the requested number of subdivisions.
+        /// The error estimate is obtained by comparing this result with a coarser grid.
+        /// For Simpson's rule, both grids must have an even number of subdivisions.
+        /// </summary>
+        public static IntegrationResult CalculateFixed(CompiledFunction function, double a,
+            double b, int subdivisions, IntegrationMethod method)
+        {
+            if (function == null) throw new ArgumentNullException("function");
+            ValidateMethod(method);
+            if (!NumericValidation.IsFinite(a) || !NumericValidation.IsFinite(b))
+                throw new IntegrationException("Границы интегрирования должны быть конечными числами.");
+            if (!NumericValidation.IsFinite(b - a))
+                throw new IntegrationException("Разность границ слишком велика для вычислений double.");
+            if (subdivisions < 1 || subdivisions > MaximumSubdivisions)
+                throw new IntegrationException("Количество разбиений N должно быть от 1 до " +
+                    MaximumSubdivisions.ToString(CultureInfo.CurrentCulture) + ".");
+
+            List<IntegrationHistoryEntry> history = new List<IntegrationHistoryEntry>();
+            if (a == b)
+            {
+                history.Add(new IntegrationHistoryEntry
+                {
+                    Method = method,
+                    Subdivisions = subdivisions,
+                    Value = 0.0,
+                    EstimatedError = 0.0,
+                    HasErrorEstimate = true,
+                    IsFinal = true,
+                    MeetsTolerance = false
+                });
+                return new IntegrationResult(method, 0.0, 0.0, subdivisions, history, true);
+            }
+
+            if (method == IntegrationMethod.Simpson && (subdivisions < 4 || subdivisions % 2 != 0))
+                throw new IntegrationException("Для ручного расчёта методом Симпсона укажите чётное N не меньше 4. " +
+                    "Это нужно, чтобы оценить погрешность сравнением с более грубым разбиением.");
+            if (method != IntegrationMethod.Simpson && subdivisions < 2)
+                throw new IntegrationException("Для оценки погрешности укажите N не меньше 2.");
+
+            int coarseSubdivisions;
+            if (method == IntegrationMethod.Simpson)
+            {
+                // Simpson's rule needs an even count on both grids.
+                coarseSubdivisions = (subdivisions / 2) / 2 * 2;
+                if (coarseSubdivisions < 2) coarseSubdivisions = 2;
+            }
+            else
+            {
+                coarseSubdivisions = Math.Max(1, subdivisions / 2);
+            }
+
+            double coarseValue = EvaluateComposite(function, a, b, coarseSubdivisions, method);
+            double fineValue = EvaluateComposite(function, a, b, subdivisions, method);
+            double estimatedError = EstimateError(coarseValue, fineValue,
+                coarseSubdivisions, subdivisions, method);
+            if (!NumericValidation.IsFinite(estimatedError))
+                throw new IntegrationException("Не удалось оценить погрешность: переполнение чисел.");
+
+            history.Add(new IntegrationHistoryEntry
+            {
+                Method = method,
+                Subdivisions = coarseSubdivisions,
+                Value = coarseValue,
+                HasErrorEstimate = false,
+                MeetsTolerance = false
+            });
+            history.Add(new IntegrationHistoryEntry
+            {
+                Method = method,
+                Subdivisions = subdivisions,
+                Value = fineValue,
+                EstimatedError = estimatedError,
+                HasErrorEstimate = true,
+                IsFinal = true,
+                MeetsTolerance = false
+            });
+
+            return new IntegrationResult(method, fineValue, estimatedError,
+                subdivisions, history, true);
+        }
+
+        private static double EstimateError(double coarseValue, double fineValue,
+            int coarseSubdivisions, int fineSubdivisions, IntegrationMethod method)
+        {
+            double difference = Math.Abs(fineValue - coarseValue);
+            double scale = Math.Max(1.0,
+                Math.Max(Math.Abs(coarseValue), Math.Abs(fineValue)));
+            double roundoffLimit = 64.0 * MachineEpsilon * scale;
+
+            // Some functions are integrated exactly by the selected rule (in particular,
+            // Simpson's rule is exact for polynomials up to degree 3). Floating-point
+            // arithmetic can still leave a tiny difference between the two approximations.
+            // Treat differences at the scale of machine round-off as zero.
+            if (difference <= roundoffLimit) return 0.0;
+
+            double refinementRatio = (double)fineSubdivisions / coarseSubdivisions;
+            double divisor = Math.Pow(refinementRatio, GetOrder(method)) - 1.0;
+            if (!NumericValidation.IsFinite(divisor) || divisor <= 0.0)
+                throw new IntegrationException("Некорректное отношение разбиений при оценке погрешности.");
+            return difference / divisor;
         }
 
         private static double EvaluateComposite(CompiledFunction function, double a,
@@ -225,7 +337,29 @@ namespace DefiniteIntegralCalculator
 
         public static int GetOrder(IntegrationMethod method)
         {
-            return method == IntegrationMethod.Simpson ? 4 : 2;
+            switch (method)
+            {
+                case IntegrationMethod.MidpointRectangles:
+                case IntegrationMethod.Trapezoids:
+                    return 2;
+                case IntegrationMethod.Simpson:
+                    return 4;
+                default:
+                    throw new ArgumentOutOfRangeException("method");
+            }
+        }
+
+        internal static double GetRoundoffLimit(double value)
+        {
+            return 64.0 * MachineEpsilon * Math.Max(1.0, Math.Abs(value));
+        }
+
+        private static void ValidateMethod(IntegrationMethod method)
+        {
+            if (method != IntegrationMethod.MidpointRectangles &&
+                method != IntegrationMethod.Trapezoids &&
+                method != IntegrationMethod.Simpson)
+                throw new IntegrationException("Выбран неизвестный метод интегрирования.");
         }
     }
 
